@@ -14,6 +14,7 @@ import (
 
 	qt "github.com/frankban/quicktest"
 	"github.com/gohugoio/hugo/cache/filecache"
+	"github.com/gohugoio/hugo/config/allconfig"
 	"github.com/gohugoio/hugo/deploy/deployconfig"
 	"github.com/gohugoio/hugo/hugofs"
 	"github.com/spf13/afero"
@@ -135,4 +136,37 @@ func TestCompressionCacheCodecAndQuality(t *testing.T) {
 	got, err := d.bucket.ReadAll(ctx, "page.html")
 	c.Assert(err, qt.IsNil)
 	c.Assert(got, qt.DeepEquals, content)
+}
+
+func TestCompressionCacheProjectConfig(t *testing.T) {
+	c := qt.New(t)
+	fs := afero.NewMemMapFs()
+	const toml = `
+cacheDir = "/cache"
+[deployment]
+invalidateCDN = false
+[[deployment.targets]]
+name = "test"
+[[deployment.matchers]]
+pattern = '\.html$'
+brotli = 5
+[[deployment.matchers]]
+pattern = '\.xml$'
+gzip = true
+`
+	c.Assert(afero.WriteFile(fs, "hugo.toml", []byte(toml), 0o644), qt.IsNil)
+	publish := newMemPublishFs(t)
+	c.Assert(writeFiles(publish, []*fileData{{"index.html", "Hello"}, {"feed.xml", "<xml/>"}}), qt.IsNil)
+	bucket := memblob.OpenBucket(nil)
+	defer bucket.Close()
+	for _, hits := range []int{0, 2} {
+		configs, err := allconfig.LoadConfig(allconfig.ConfigSourceDescriptor{Fs: fs, Filename: "hugo.toml"})
+		c.Assert(err, qt.IsNil)
+		d, err := New(configs.GetFirstLanguageConfig(), nil, publish)
+		c.Assert(err, qt.IsNil)
+		d.bucket = bucket
+		c.Assert(d.Deploy(t.Context()), qt.IsNil)
+		c.Assert(d.summary.CompressionHits, qt.Equals, hits)
+		c.Assert(d.summary.NumUploads, qt.Equals, 2-hits)
+	}
 }
