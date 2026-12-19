@@ -592,3 +592,193 @@ sites:
 
 	b.AssertFileContent("public/index.html", "Site [0 0 0]: [en v2.0.0 guest];Site [0 1 0]: [en v1.0.0 guest];")
 }
+
+func TestCachedForPageScope(t *testing.T) {
+	t.Parallel()
+	b := hugolib.Test(t, `
+-- hugo.toml --
+baseURL = "https://example.org/"
+[build.partialCache]
+maxEntries = 1
+maxEntriesPerPage = 2
+stats = true
+-- content/jobs/a.md --
++++
+title = "A"
++++
+-- content/jobs/b.md --
++++
+title = "B"
++++
+-- layouts/home.html --
+{{ $a := site.GetPage "/jobs/a" }}
+{{ $b := site.GetPage "/jobs/b" }}
+{{ partials.IncludeCachedForPage "card.html" $a "A" }}
+{{ partials.IncludeCachedForPage "card.html" $b "B" }}
+{{ partials.IncludeCachedForPage "card.html" $a "ignored" }}
+{{ partials.IncludeCachedForPage "card.html" $a "paid" true }}
+{{ partials.IncludeCachedForPage "card.html" $a "rel" "link" }}
+{{ partials.IncludeCachedForPage "card.html" $a "again" }}
+{{ partials.IncludeCachedForPage "card.html" $b "ignored" }}
+{{ partialCached "card.html" "site" }}
+{{ partialCached "card.html" "ignored" }}
+{{ partialCached "card.html" "other" true }}
+{{ partialCached "card.html" "gone" }}
+-- layouts/_partials/card.html --
+<b>{{ . }}</b>
+`)
+	b.AssertFileContent("public/index.html", "<b>A</b>", "<b>B</b>", "<b>paid</b>", "<b>rel</b>", "<b>again</b>", "<b>site</b>", "<b>other</b>", "<b>gone</b>", "! ignored")
+	b.Assert(strings.Count(b.FileContent("public/index.html"), "<b>A</b>"), qt.Equals, 2)
+	b.Assert(strings.Count(b.FileContent("public/index.html"), "<b>B</b>"), qt.Equals, 2)
+	b.Assert(strings.Count(b.FileContent("public/index.html"), "<b>site</b>"), qt.Equals, 2)
+}
+
+func TestCachedForPageRebuild(t *testing.T) {
+	t.Parallel()
+	b := hugolib.Test(t, `
+-- hugo.toml --
+baseURL = "https://example.org/"
+-- content/jobs/_index.md --
++++
+title = "Jobs"
++++
+-- content/jobs/a.md --
++++
+title = "A"
+active = false
++++
+-- content/brands.md --
++++
+title = "Brands"
++++
+-- content/cities.md --
++++
+title = "Cities"
++++
+-- layouts/page.html --
+{{ $owner := site.GetPage "/jobs" }}
+{{ $active := partials.IncludeCachedForPage "filter.html" $owner $owner "pages" }}
+Count={{ len $active }}
+{{ partials.IncludeCachedForPage "card.html" $owner $active }}
+-- layouts/_partials/filter.html --
+{{ return (where .Pages "Params.active" true) }}
+-- layouts/_partials/card.html --
+{{ partial "./text.html" . }}
+-- layouts/_partials/text.html --
+Label: {{ range . }}{{ .Title }}{{ end }}
+`, hugolib.TestOptRunning())
+	check := func(count, label string) {
+		t.Helper()
+		for _, name := range []string{"brands", "cities"} {
+			b.AssertFileContent("public/"+name+"/index.html", "Count="+count, label)
+		}
+	}
+	check("0", "Label:")
+	b.EditFileReplaceAll("content/jobs/a.md", "active = false", "active = true").Build()
+	check("1", "Label: A")
+	b.EditFileReplaceAll("layouts/_partials/text.html", "Label:", "Edited:").Build()
+	check("1", "Edited: A")
+}
+
+func TestCachedForPageLocales(t *testing.T) {
+	t.Parallel()
+	b := hugolib.Test(t, `
+-- hugo.toml --
+baseURL = "https://example.org/"
+defaultContentLanguageInSubdir = true
+[languages.en]
+weight = 1
+[languages.fr]
+weight = 2
+-- content/a.en.md --
+A
+-- layouts/home.html --
+{{ $owner := (index hugo.Sites 0).GetPage "/a" }}
+{{ partials.IncludeCachedForPage "lang.html" $owner . }}
+-- layouts/_partials/lang.html --
+Lang: {{ site.Language.Lang }}
+`)
+	b.AssertFileContent("public/en/index.html", "Lang: en")
+	b.AssertFileContent("public/fr/index.html", "Lang: fr")
+}
+
+func TestCachedForPageNestedOwners(t *testing.T) {
+	t.Parallel()
+	b := hugolib.Test(t, `
+-- hugo.toml --
+baseURL = "https://example.org/"
+-- content/a.md --
+A
+-- layouts/home.html --
+{{ partials.IncludeCachedForPage "p.html" . . }}
+-- layouts/_partials/p.html --
+{{ if .IsHome }}
+  {{ $child := site.GetPage "/a" }}
+  {{ partials.IncludeCachedForPage "p.html" $child $child }}
+{{ else }}
+  Child={{ .Path }}
+{{ end }}
+`)
+	b.AssertFileContent("public/index.html", "Child=/a")
+}
+
+func TestCachedForPageRecursion(t *testing.T) {
+	t.Parallel()
+	b, err := hugolib.TestE(t, `
+-- hugo.toml --
+baseURL = "https://example.org/"
+timeout = "1s"
+-- content/a.md --
+A
+-- layouts/home.html --
+{{ partials.IncludeCachedForPage "p.html" . "first" }}
+-- layouts/_partials/p.html --
+{{ if eq . "first" }}
+{{ partials.IncludeCachedForPage "p.html" (site.GetPage "/a") "next" }}
+{{ else }}
+{{ partials.IncludeCachedForPage "p.html" (site.GetPage "/a") "recursive" }}
+{{ end }}
+`)
+	b.Assert(err, qt.Not(qt.IsNil))
+	b.Assert(err.Error(), qt.Contains, "circular call stack detected")
+}
+
+func TestCachedForPagePagination(t *testing.T) {
+	t.Parallel()
+	b := hugolib.Test(t, `
+-- hugo.toml --
+baseURL = "https://example.org/"
+[pagination]
+pagerSize = 1
+-- content/a.md --
+A
+-- content/b.md --
+B
+-- layouts/home.html --
+{{ $pager := .Paginate site.RegularPages }}
+Page={{ $pager.PageNumber }}
+{{ $empty := partials.IncludeCachedForPage "list.html" . (slice) "empty" }}
+{{ $again := partials.IncludeCachedForPage "list.html" . (slice "ignored") "empty" }}
+Lengths={{ len $empty }}/{{ len $again }}
+{{ partials.IncludeCachedForPage "owner.html" . $pager.PageNumber }}
+-- layouts/_partials/list.html --
+{{ return . }}
+-- layouts/_partials/owner.html --
+First={{ . }}
+`)
+	b.AssertFileContent("public/index.html", "Page=1", "Lengths=0/0", "First=1")
+	b.AssertFileContent("public/page/2/index.html", "Page=2", "Lengths=0/0", "First=1")
+}
+
+func TestCachedForPageInvalidSize(t *testing.T) {
+	t.Parallel()
+	b, err := hugolib.TestE(t, `
+-- hugo.toml --
+[build.partialCache]
+maxEntriesPerPage = 0
+-- layouts/home.html --
+Home
+`)
+	b.Assert(err, qt.Not(qt.IsNil))
+	b.Assert(err.Error(), qt.Contains, "build.partialCache limits must be positive")
+}

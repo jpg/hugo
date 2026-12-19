@@ -86,6 +86,7 @@ type LoadConfigResult struct {
 }
 
 var defaultBuild = BuildConfig{
+	PartialCache:         PartialCacheConfig{MaxEntries: 1000, MaxEntriesPerPage: 8},
 	UseResourceCacheWhen: "fallback",
 	BuildStats:           BuildStats{},
 	CleanDestinationDir: CleanDestinationDir{
@@ -103,6 +104,8 @@ var defaultBuild = BuildConfig{
 
 // BuildConfig holds some build related configuration.
 type BuildConfig struct {
+	PartialCache PartialCacheConfig
+
 	// When to use the resource file cache.
 	// One of never, fallback, always. Default is fallback
 	UseResourceCacheWhen string
@@ -121,6 +124,13 @@ type BuildConfig struct {
 
 	// Removes files from the publish directory that are not found in the static source.
 	CleanDestinationDir CleanDestinationDir
+}
+
+// PartialCacheConfig sets the entry limits for each site and each participating page.
+type PartialCacheConfig struct {
+	MaxEntries        int
+	MaxEntriesPerPage int
+	Stats             bool
 }
 
 // CleanDestinationDir configures the removal of stale files from the publish directory.
@@ -212,6 +222,9 @@ func (s BuildConfig) MatchCacheBuster(logger loggers.Logger, p string) (func(str
 }
 
 func (b *BuildConfig) CompileConfig(logger loggers.Logger) error {
+	if b.PartialCache.MaxEntries <= 0 || b.PartialCache.MaxEntriesPerPage <= 0 {
+		return fmt.Errorf("build.partialCache limits must be positive")
+	}
 	for i, cb := range b.CacheBusters {
 		if err := cb.CompileConfig(logger); err != nil {
 			return fmt.Errorf("failed to compile cache buster %q: %w", cb.Source, err)

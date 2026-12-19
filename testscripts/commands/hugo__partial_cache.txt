@@ -1,0 +1,22 @@
+hugo
+stdout -count=2 'partial cache (en|fr) page hits=1 misses=2 evictions=1'
+stdout -count=2 'partial cache (en|fr) site hits=0 misses=1 evictions=0'
+stdout -count=2 'partial cache en '
+stdout -count=2 'partial cache fr '
+
+-- hugo.toml --
+baseURL = "https://example.org/"
+[languages.en]
+weight = 1
+[languages.fr]
+weight = 2
+[build.partialCache]
+stats = true
+maxEntriesPerPage = 1
+-- layouts/home.html --
+{{ partials.IncludeCachedForPage "one.html" . "first" }}
+{{ partials.IncludeCachedForPage "one.html" . "first" }}
+{{ partials.IncludeCachedForPage "one.html" . "second" 2 }}
+{{ partialCached "one.html" "site" }}
+-- layouts/_partials/one.html --
+{{ . }}

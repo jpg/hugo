@@ -217,7 +217,7 @@ func (c *templateTransformContext) isWithPartial(args []parse.Node) bool {
 		if len(chain.Field) != 1 {
 			return false
 		}
-		if chain.Field[0] != "Include" && chain.Field[0] != "IncludeCached" {
+		if chain.Field[0] != "Include" && chain.Field[0] != "IncludeCached" && chain.Field[0] != "IncludeCachedForPage" {
 			return false
 		}
 		return true

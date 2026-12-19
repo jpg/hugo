@@ -43,6 +43,8 @@ func init() {
 			[][2]string{},
 		)
 
+		ns.AddMethodMapping(ctx.IncludeCachedForPage, nil, nil)
+
 		// The return keyword is intercepted in the template executor,
 		// but it needs to resolve to a function.
 		ns.AddMethodMapping(func(v ...any) any { return nil },

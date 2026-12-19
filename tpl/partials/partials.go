@@ -21,12 +21,15 @@ import (
 	"fmt"
 	"html/template"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/bep/lazycache"
 	"github.com/gohugoio/hugo/common/constants"
 	"github.com/gohugoio/hugo/common/hashing"
+	"github.com/gohugoio/hugo/common/hmaps"
 	"github.com/gohugoio/hugo/identity"
+	"github.com/gohugoio/hugo/resources/page"
 	texttemplate "github.com/gohugoio/hugo/tpl/internal/go_templates/texttemplate"
 
 	"github.com/gohugoio/hugo/tpl"
@@ -54,42 +57,72 @@ func (k partialCacheKey) Key() string {
 	return hashing.HashString(append([]any{k.Name}, k.Variants...)...)
 }
 
-// partialCache represents a LRU cache of partials.
-type partialCache struct {
-	cache *lazycache.Cache[string, includeResult]
+type partialCache = lazycache.Cache[string, includeResult]
+
+func newPartialCache(limit int) *partialCache {
+	return lazycache.New(lazycache.Options[string, includeResult]{MaxEntries: limit})
 }
 
-func (p *partialCache) clear() {
-	p.cache.DeleteFunc(func(s string, r includeResult) bool {
-		return true
-	})
+type counters struct {
+	hits, misses atomic.Int64
+	entries      int64
+}
+
+// A site can receive several build-end notifications. Report only new calls
+// and account for entries retained between partial server renders.
+func (c *counters) report(d *deps.Deps, scope string, size func() int) {
+	hits, misses := c.hits.Swap(0), c.misses.Swap(0)
+	if hits+misses == 0 {
+		return
+	}
+	n := int64(size())
+	evicted := c.entries + misses - n
+	c.entries = n
+	d.Log.Printf("partial cache %s %s hits=%d misses=%d evictions=%d", d.Site.Language().Lang, scope, hits, misses, evicted)
 }
 
 // New returns a new instance of the templates-namespaced template functions.
 func New(deps *deps.Deps) *Namespace {
-	// This lazycache was introduced in Hugo 0.111.0.
-	// We're going to expand and consolidate all memory caches in Hugo using this,
-	// so just set a high limit for now.
-	lru := lazycache.New(lazycache.Options[string, includeResult]{MaxEntries: 1000})
-
-	cache := &partialCache{cache: lru}
-	deps.BuildStartListeners.Add(
-		func(...any) bool {
-			cache.clear()
-			return false
-		},
-	)
-
-	return &Namespace{
+	cfg := deps.ResourceSpec.BuildConfig().PartialCache
+	ns := &Namespace{
 		deps:           deps,
-		cachedPartials: cache,
+		cachedPartials: newPartialCache(cfg.MaxEntries),
+		perPage:        cfg.MaxEntriesPerPage,
+		pages:          hmaps.NewCache[page.Page, *partialCache](),
+		stats:          cfg.Stats,
 	}
+	deps.BuildStartListeners.Add(func(...any) bool {
+		ns.cachedPartials.DeleteFunc(func(string, includeResult) bool { return true })
+		ns.pages.Reset()
+		ns.siteStats = counters{}
+		ns.pageStats = counters{}
+		return false
+	})
+	if cfg.Stats {
+		deps.BuildEndListeners.Add(func(...any) bool {
+			ns.siteStats.report(deps, "site", ns.cachedPartials.Len)
+			ns.pageStats.report(deps, "page", func() int {
+				var entries int
+				ns.pages.ForEeach(func(_ page.Page, cache *partialCache) bool {
+					entries += cache.Len()
+					return true
+				})
+				return entries
+			})
+			return false
+		})
+	}
+	return ns
 }
 
 // Namespace provides template functions for the "templates" namespace.
 type Namespace struct {
-	deps           *deps.Deps
-	cachedPartials *partialCache
+	deps                 *deps.Deps
+	cachedPartials       *partialCache
+	pages                *hmaps.Cache[page.Page, *partialCache]
+	perPage              int
+	stats                bool
+	siteStats, pageStats counters
 }
 
 // Include executes the named partial.
@@ -184,6 +217,24 @@ func (ns *Namespace) doInclude(ctx context.Context, key string, templ *tplimpl.T
 // IncludeCached executes and caches partial templates.  The cache is created with name+variants as the key.
 // Note that ctx is provided by Hugo, not the end user.
 func (ns *Namespace) IncludeCached(ctx context.Context, name string, context any, variants ...any) (any, error) {
+	return ns.includeCached(ctx, ns.cachedPartials, name, context, variants)
+}
+
+// IncludeCachedForPage caches a partial by owner, name and variants within this site.
+func (ns *Namespace) IncludeCachedForPage(ctx context.Context, name string, owner page.Page, data any, variants ...any) (any, error) {
+	if owner == nil || owner.Page() == nil {
+		return nil, fmt.Errorf("expected a page owner for partial %q", name)
+	}
+	cache, err := ns.pages.GetOrCreate(owner.Page(), func() (*partialCache, error) {
+		return newPartialCache(ns.perPage), nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return ns.includeCached(ctx, cache, name, data, variants)
+}
+
+func (ns *Namespace) includeCached(ctx context.Context, cache *partialCache, name string, context any, variants []any) (any, error) {
 	start := time.Now()
 	name, err := ns.deps.TemplateStore.ResolvePartialName(ctx, name)
 	if err != nil {
@@ -198,6 +249,10 @@ func (ns *Namespace) IncludeCached(ctx context.Context, name string, context any
 		keyString = key.Key()
 	}
 
+	// Distinguish nested calls with the same partial and variants but a different owner.
+	if cache != ns.cachedPartials {
+		keyString = fmt.Sprintf("page:%p:%s", cache, keyString)
+	}
 	depsManagerIn := tpl.Context.GetDependencyManagerInCurrentScope(ctx)
 	ti, err := ns.lookup(name)
 	if err != nil {
@@ -214,7 +269,7 @@ func (ns *Namespace) IncludeCached(ctx context.Context, name string, context any
 		}
 	}
 
-	r, found, err := ns.cachedPartials.cache.GetOrCreate(keyString, func(string) (includeResult, error) {
+	r, found, err := cache.GetOrCreate(keyString, func(string) (includeResult, error) {
 		var depsManagerShared identity.Manager
 		if ns.deps.Conf.Watching() {
 			// We need to create a shared dependency manager to pass downwards
@@ -232,6 +287,18 @@ func (ns *Namespace) IncludeCached(ctx context.Context, name string, context any
 	})
 	if err != nil {
 		return nil, err
+	}
+
+	if ns.stats {
+		c := &ns.siteStats
+		if cache != ns.cachedPartials {
+			c = &ns.pageStats
+		}
+		if found {
+			c.hits.Add(1)
+		} else {
+			c.misses.Add(1)
+		}
 	}
 
 	if ns.deps.Metrics != nil {
