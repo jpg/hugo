@@ -75,6 +75,16 @@ hugo_stats.json
 	b.AssertFileContent("public/css/main.css", "! .p-9 {")
 }
 
+func TestRocketwindStdout(t *testing.T) {
+	t.Parallel()
+	files := strings.Replace(rocketwindFiles, `@import "tailwindcss" source(none);`, `@tailwind utilities source(none);
+@source inline("flex");`, 1)
+	b := hugolib.Test(t, files, hugolib.TestOptOsFs())
+	// Tailwind 4.3.4 with --input=- and stdout as the destination.
+	const want = "/*! tailwindcss v4.3.4 | MIT License | https://tailwindcss.com */\n.flex {\n  display: flex;\n}\n\n"
+	b.Assert(b.FileContent("public/css/main.css"), qt.Equals, want)
+}
+
 func TestRocketwindAuto(t *testing.T) {
 	t.Parallel()
 	files := strings.Replace(rocketwindFiles, " source(none)", "", 1) + `

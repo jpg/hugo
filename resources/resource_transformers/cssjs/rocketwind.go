@@ -95,7 +95,9 @@ func (t *tailwindcssTransformation) rocketwind(ctx *resources.ResourceTransforma
 			return fmt.Errorf("rocketwind: %w", err)
 		}
 	}
-	_, err = io.WriteString(ctx.To, css)
+	// The Tailwind CLI prints the result to stdout with a final newline,
+	// even when the stylesheet already ends in one. This affects fingerprints.
+	_, err = fmt.Fprintln(ctx.To, css)
 	return err
 }
 
