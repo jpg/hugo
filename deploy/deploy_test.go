@@ -259,7 +259,7 @@ func TestWalkLocal(t *testing.T) {
 				}
 			}
 			d := newDeployer()
-			if got, err := d.walkLocal(fs, nil, nil, nil, media.DefaultTypes, tc.MapPath); err != nil {
+			if got, err := d.walkLocal(fs, nil, nil, nil, media.DefaultTypes, tc.MapPath, nil); err != nil {
 				t.Fatal(err)
 			} else {
 				expect := map[string]any{}
@@ -315,7 +315,7 @@ func TestStripIndexHTMLMatcher(t *testing.T) {
 	d := newDeployer()
 	const pattern = `\.html$`
 	matcher := &deployconfig.Matcher{Pattern: pattern, Gzip: true, Re: regexp.MustCompile(pattern)}
-	if got, err := d.walkLocal(fs, []*deployconfig.Matcher{matcher}, nil, nil, media.DefaultTypes, stripIndexHTML); err != nil {
+	if got, err := d.walkLocal(fs, []*deployconfig.Matcher{matcher}, nil, nil, media.DefaultTypes, stripIndexHTML, nil); err != nil {
 		t.Fatal(err)
 	} else {
 		for _, name := range []string{"index.html", "dir/"} {
@@ -444,7 +444,7 @@ func TestLocalFile(t *testing.T) {
 				}
 				mediaTypes = mt.Config
 			}
-			lf, err := newLocalFile(fs, tc.Path, filepath.ToSlash(tc.Path), tc.Matcher, mediaTypes)
+			lf, err := newLocalFile(fs, tc.Path, filepath.ToSlash(tc.Path), tc.Matcher, mediaTypes, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

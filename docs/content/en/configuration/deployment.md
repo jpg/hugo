@@ -9,6 +9,17 @@ keywords: []
 > [!NOTE]
 > This configuration is only relevant when running `hugo deploy`. See [details][hugo deploy].
 
+## Compression cache
+
+For gzip matchers, Hugo remembers the compressed size and checksum for each
+source digest in the project's [miscellaneous file cache](/configuration/caches/).
+Keep this cache between CI runs to avoid recompressing unchanged files. Each
+target has its own snapshot. Hugo still reads the source and checks the remote
+object on every deployment.
+
+Missing, expired, or invalid entries fall back to compression. Forced uploads
+also recompress the file. Set `caches.misc.maxAge` to `0` to disable reuse.
+
 ## Top-level settings
 
 These settings control the overall behavior of the deployment process. This is the default configuration:
