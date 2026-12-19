@@ -20,9 +20,11 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/md5"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"mime"
 	"os"
@@ -33,7 +35,9 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/andybalholm/brotli"
 	"github.com/dustin/go-humanize"
+	"github.com/gohugoio/hugo/cache/filecache"
 	"github.com/gohugoio/hugo/common/hstrings"
 	"github.com/gohugoio/hugo/common/loggers"
 	"github.com/gohugoio/hugo/config"
@@ -54,6 +58,7 @@ import (
 type Deployer struct {
 	localFs afero.Fs
 	bucket  *blob.Bucket
+	store   *filecache.Cache
 
 	mediaTypes media.Types // Hugo's MediaType to guess ContentType
 	quiet      bool        // true reduces STDOUT // TODO(bep) remove, this is a global feature.
@@ -69,6 +74,7 @@ type Deployer struct {
 
 type deploySummary struct {
 	NumLocal, NumRemote, NumUploads, NumDeletes int
+	CompressionHits                             int
 }
 
 const metaMD5Hash = "md5chksum" // the meta key to store md5hash in
@@ -100,6 +106,7 @@ func New(cfg config.AllProvider, logger loggers.Logger, localFs afero.Fs) (*Depl
 	}
 
 	return &Deployer{
+		store:      cfg.FileCaches().(filecache.Caches).MiscCache(),
 		localFs:    localFs,
 		target:     tgt,
 		quiet:      cfg.BuildExpired(),
@@ -131,7 +138,7 @@ func (d *Deployer) Deploy(ctx context.Context) error {
 		d.cfg.Workers = 10
 	}
 
-	// Load local files from the source directory.
+	// List the target first so the local walk can skip compression.
 	var include, exclude hstrings.Matcher
 	var mappath func(string) string
 	if d.target != nil {
@@ -140,20 +147,19 @@ func (d *Deployer) Deploy(ctx context.Context) error {
 			mappath = stripIndexHTML
 		}
 	}
-	local, err := d.walkLocal(d.localFs, d.cfg.Matchers, include, exclude, d.mediaTypes, mappath)
-	if err != nil {
-		return err
-	}
-	d.logger.Infof("Found %d local files.\n", len(local))
-	d.summary.NumLocal = len(local)
-
-	// Load remote files from the target.
 	remote, err := d.walkRemote(ctx, bucket, include, exclude)
 	if err != nil {
 		return err
 	}
 	d.logger.Infof("Found %d remote files.\n", len(remote))
 	d.summary.NumRemote = len(remote)
+
+	local, err := d.walkLocal(d.localFs, d.cfg.Matchers, include, exclude, d.mediaTypes, mappath, remote)
+	if err != nil {
+		return err
+	}
+	d.logger.Infof("Found %d local files.\n", len(local))
+	d.summary.NumLocal = len(local)
 
 	// Diff local vs remote to see what changes need to be applied.
 	uploads, deletes := d.findDiffs(local, remote, d.cfg.Force)
@@ -344,18 +350,44 @@ type localFile struct {
 	SlashPath string
 	// UploadSize is the size of the content to be uploaded. It may not
 	// be the same as the local file size if the content will be
-	// gzipped before upload.
+	// compressed before upload.
 	UploadSize int64
 
 	fs         afero.Fs
 	matcher    *deployconfig.Matcher
-	md5        []byte       // cache
-	gzipped    bytes.Buffer // cached of gzipped contents if gzipping
+	md5        []byte // cache
+	compressed bytes.Buffer
 	mediaTypes media.Types
+	record     *compressionRecord
+	cacheHit   bool
+}
+
+// Reset preserves the writer's quality, so each level needs its own pool.
+type brotliWriters [brotli.BestCompression + 1]sync.Pool
+
+func (writers *brotliWriters) compress(dst io.Writer, src io.Reader, quality int) error {
+	if quality < 0 || quality >= len(writers) {
+		return fmt.Errorf("invalid Brotli quality %d", quality)
+	}
+	pool := &writers[quality]
+	w, _ := pool.Get().(*brotli.Writer)
+	if w == nil {
+		w = brotli.NewWriterLevel(dst, quality)
+	} else {
+		w.Reset(dst)
+	}
+	if _, err := io.Copy(w, src); err != nil {
+		return err
+	}
+	if err := w.Close(); err != nil {
+		return err
+	}
+	pool.Put(w)
+	return nil
 }
 
 // newLocalFile initializes a *localFile.
-func newLocalFile(fs afero.Fs, nativePath, slashpath string, m *deployconfig.Matcher, mt media.Types) (*localFile, error) {
+func newLocalFile(fs afero.Fs, nativePath, slashpath string, m *deployconfig.Matcher, mt media.Types, cache *compressionCache, writers *brotliWriters) (*localFile, error) {
 	f, err := fs.Open(nativePath)
 	if err != nil {
 		return nil, err
@@ -368,38 +400,55 @@ func newLocalFile(fs afero.Fs, nativePath, slashpath string, m *deployconfig.Mat
 		matcher:    m,
 		mediaTypes: mt,
 	}
-	if m != nil && m.Gzip {
-		// We're going to gzip the content. Do it once now, and cache the result
-		// in gzipped. The UploadSize is the size of the gzipped content.
-		gz := gzip.NewWriter(&lf.gzipped)
-		if _, err := io.Copy(gz, f); err != nil {
+	var src io.Reader = f
+	var h hash.Hash
+	if cache != nil && m != nil && (m.Gzip || m.Brotli != nil) {
+		hit, err := cache.lookup(lf, f)
+		if err != nil || hit {
+			return lf, err
+		}
+		// Record exactly what the encoder consumes, even on a lookup miss.
+		h = sourceHash(m)
+		src = io.TeeReader(f, h)
+	}
+	switch {
+	case m != nil && m.Brotli != nil:
+		if err := writers.compress(&lf.compressed, src, *m.Brotli); err != nil {
+			return nil, err
+		}
+	case m != nil && m.Gzip:
+		gz := gzip.NewWriter(&lf.compressed)
+		if _, err := io.Copy(gz, src); err != nil {
 			return nil, err
 		}
 		if err := gz.Close(); err != nil {
 			return nil, err
 		}
-		lf.UploadSize = int64(lf.gzipped.Len())
-	} else {
+	default:
 		// Raw content. Just get the UploadSize.
 		info, err := f.Stat()
 		if err != nil {
 			return nil, err
 		}
 		lf.UploadSize = info.Size()
+		return lf, nil
+	}
+	lf.UploadSize = int64(lf.compressed.Len())
+	if h != nil {
+		lf.record = &compressionRecord{[sha256.Size]byte(h.Sum(nil)), md5.Sum(lf.compressed.Bytes()), lf.UploadSize}
+		lf.md5 = lf.record.MD5[:]
 	}
 	return lf, nil
 }
 
 // Reader returns an io.ReadCloser for reading the content to be uploaded.
 // The caller must call Close on the returned ReaderCloser.
-// The reader content may not be the same as the local file content due to
-// gzipping.
 func (lf *localFile) Reader() (io.ReadCloser, error) {
-	if lf.matcher != nil && lf.matcher.Gzip {
-		// We've got the gzipped contents cached in gzipped.
-		// Note: we can't use lf.gzipped directly as a Reader, since we it discards
-		// data after it is read, and we may read it more than once.
-		return io.NopCloser(bytes.NewReader(lf.gzipped.Bytes())), nil
+	if lf.cacheHit {
+		return nil, errors.New("no upload body for a compression cache hit")
+	}
+	if lf.compressed.Len() > 0 {
+		return io.NopCloser(bytes.NewReader(lf.compressed.Bytes())), nil
 	}
 	// Not expected to fail since we did it successfully earlier in newLocalFile,
 	// but could happen due to changes in the underlying filesystem.
@@ -416,10 +465,13 @@ func (lf *localFile) CacheControl() string {
 }
 
 // ContentEncoding returns the Content-Encoding header to use for lf, based
-// on the matcher's Content-Encoding and Gzip fields.
+// on the matcher's compression and Content-Encoding fields.
 func (lf *localFile) ContentEncoding() string {
 	if lf.matcher == nil {
 		return ""
+	}
+	if lf.matcher.Brotli != nil {
+		return "br"
 	}
 	if lf.matcher.Gzip {
 		return "gzip"
@@ -487,9 +539,11 @@ func knownHiddenDirectory(name string) bool {
 
 // walkLocal walks the source directory and returns a flat list of files,
 // using localFile.SlashPath as the map keys.
-func (d *Deployer) walkLocal(fs afero.Fs, matchers []*deployconfig.Matcher, include, exclude hstrings.Matcher, mediaTypes media.Types, mappath func(string) string) (map[string]*localFile, error) {
+func (d *Deployer) walkLocal(fs afero.Fs, matchers []*deployconfig.Matcher, include, exclude hstrings.Matcher, mediaTypes media.Types, mappath func(string) string, remote map[string]*blob.ListObject) (map[string]*localFile, error) {
 	retval := make(map[string]*localFile)
 	var mu sync.Mutex
+	cache := d.loadCompressionCache(matchers, remote)
+	var writers brotliWriters
 
 	var g errgroup.Group
 	g.SetLimit(d.cfg.Workers)
@@ -545,7 +599,7 @@ func (d *Deployer) walkLocal(fs afero.Fs, matchers []*deployconfig.Matcher, incl
 			if mappath != nil {
 				slashpath = mappath(slashpath)
 			}
-			lf, err := newLocalFile(fs, path, slashpath, m, mediaTypes)
+			lf, err := newLocalFile(fs, path, slashpath, m, mediaTypes, cache, &writers)
 			if err != nil {
 				return err
 			}
@@ -561,6 +615,11 @@ func (d *Deployer) walkLocal(fs afero.Fs, matchers []*deployconfig.Matcher, incl
 	}
 	if err := g.Wait(); err != nil {
 		return nil, err
+	}
+	if cache != nil {
+		if err := d.saveCompressionCache(cache, retval); err != nil {
+			d.logger.Warnf("Could not save compression cache: %s\n", err)
+		}
 	}
 	return retval, nil
 }

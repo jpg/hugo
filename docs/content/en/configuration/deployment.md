@@ -9,6 +9,18 @@ keywords: []
 > [!NOTE]
 > This configuration is only relevant when running `hugo deploy`. See [details][hugo deploy].
 
+## Compression cache
+
+For gzip and Brotli matchers, Hugo remembers the compressed size and checksum for each
+source digest in the project's [miscellaneous file cache](/configuration/caches/).
+Keep this cache between CI runs to avoid recompressing unchanged files. Each
+target has its own snapshot. Hugo still reads the source and checks the remote
+object on every deployment. Changing the algorithm or Brotli quality makes
+the previous encoding ineligible for reuse.
+
+Missing, expired, or invalid entries fall back to compression. Forced uploads
+also recompress the file. Set `caches.misc.maxAge` to `0` to disable reuse.
+
 ## Top-level settings
 
 These settings control the overall behavior of the deployment process. This is the default configuration:
@@ -75,11 +87,14 @@ A target represents a deployment target such as "staging" or "production".
 A Matcher represents a configuration to be applied to files whose paths match
 the specified pattern.
 
+`brotli`
+: (`int`) Compress matching files with Brotli before upload and set `Content-Encoding` to `br`. Choose a quality from `0` (fastest) to `11` (highest compression). Omit this setting to disable Brotli. You cannot combine it with `gzip = true` or a different `contentEncoding`.
+
 `cacheControl`
 : (`string`) The caching attributes to use when serving the blob. See [details][cacheControl].
 
 `contentEncoding`
-: (`string`) The encoding used for the blob's content, if any. See [details][contentEncoding].
+: (`string`) The encoding used for the blob's content, if any. To upload files already compressed with Brotli, set `contentEncoding` to `br` and omit `brotli`. See [details][contentEncoding].
 
 `contentType`
 : (`string`) The media type of the blob being written. See [details][contentType].
@@ -92,6 +107,19 @@ the specified pattern.
 
 `pattern`
 : (`string`) A [regular expression](g) used to match paths. Paths are converted to use forward slashes (`/`) before matching.
+
+For example, use moderate compression for pages and higher compression for scripts and stylesheets.
+
+{{< code-toggle file=hugo >}}
+[[deployment.matchers]]
+  pattern = '\.html$'
+  brotli = 5
+[[deployment.matchers]]
+  pattern = '\.(css|js)$'
+  brotli = 11
+{{< /code-toggle >}}
+
+Hugo uploads one version of each file under its original name. Ensure your hosting service can handle clients that do not accept the selected encoding.
 
 ## Destination URLs
 
