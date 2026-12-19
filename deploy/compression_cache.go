@@ -12,8 +12,10 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
+	"hash"
 	"io"
 	"runtime"
+	"runtime/debug"
 
 	"github.com/gohugoio/hugo/cache/filecache"
 	"github.com/gohugoio/hugo/common/hashing"
@@ -40,7 +42,7 @@ func (d *Deployer) loadCompressionCache(matchers []*deployconfig.Matcher, remote
 		return nil
 	}
 	for _, m := range matchers {
-		if !m.Gzip {
+		if !m.Gzip && m.Brotli == nil {
 			continue
 		}
 		if d.cfg.Force {
@@ -67,7 +69,18 @@ func (d *Deployer) compressionCacheID() string {
 // snapshot is a cache miss, including when two deploys write concurrently.
 func compressionChecksum(data []byte) [sha256.Size]byte {
 	h := sha256.New()
-	io.WriteString(h, "deploy-v1/gzip/"+runtime.Version())
+	io.WriteString(h, "deploy-v2/gzip/"+runtime.Version())
+	if info, ok := debug.ReadBuildInfo(); ok {
+		for _, dep := range info.Deps {
+			if dep.Path == "github.com/andybalholm/brotli" {
+				if dep.Replace != nil {
+					dep = dep.Replace
+				}
+				io.WriteString(h, dep.Path+"@"+dep.Version+":"+dep.Sum)
+				break
+			}
+		}
+	}
 	h.Write(data)
 	return [sha256.Size]byte(h.Sum(nil))
 }
@@ -124,6 +137,16 @@ func (d *Deployer) saveCompressionCache(cache *compressionCache, files map[strin
 	return d.store.SetBytes(d.compressionCacheID(), append(data, sum[:]...))
 }
 
+func sourceHash(m *deployconfig.Matcher) hash.Hash {
+	h := sha256.New()
+	if m.Brotli != nil {
+		h.Write([]byte{'b', byte(*m.Brotli)})
+	} else {
+		h.Write([]byte{'g', 0})
+	}
+	return h
+}
+
 // Only skip encoding if the ordinary diff would skip uploading these exact
 // bytes. In particular, a missing remote checksum is never a hit.
 func (c *compressionCache) lookup(lf *localFile, f io.ReadSeeker) (bool, error) {
@@ -131,7 +154,7 @@ func (c *compressionCache) lookup(lf *localFile, f io.ReadSeeker) (bool, error) 
 	if len(c.records) == 0 || lf.Force() || remote == nil || len(remote.MD5) == 0 {
 		return false, nil
 	}
-	h := sha256.New()
+	h := sourceHash(lf.matcher)
 	if _, err := io.Copy(h, f); err != nil {
 		return false, err
 	}

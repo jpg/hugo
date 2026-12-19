@@ -16,8 +16,11 @@ package deployconfig
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"regexp"
+	"strings"
 
+	"github.com/gohugoio/hugo/common/hreflect"
 	"github.com/gohugoio/hugo/common/hstrings"
 	"github.com/gohugoio/hugo/config"
 	hglob "github.com/gohugoio/hugo/hugofs/hglob"
@@ -112,6 +115,10 @@ type Matcher struct {
 	// https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Content-Type
 	ContentType string
 
+	// Brotli sets the compression quality (0–11) and Content-Encoding to br.
+	// Nil disables Brotli compression.
+	Brotli *int
+
 	// Gzip determines whether the file should be gzipped before upload.
 	// If so, the ContentEncoding field will automatically be set to "gzip".
 	Gzip bool
@@ -141,7 +148,24 @@ func DecodeConfig(cfg config.Provider) (DeployConfig, error) {
 	if !cfg.IsSet(DeploymentConfigKey) {
 		return dcfg, nil
 	}
-	if err := mapstructure.WeakDecode(cfg.GetStringMap(DeploymentConfigKey), &dcfg); err != nil {
+	decoder, err := mapstructure.NewDecoder(&mapstructure.DecoderConfig{
+		WeaklyTypedInput: true,
+		Result:           &dcfg,
+		// Weak decoding would turn false into quality 0 and truncate fractions.
+		DecodeHook: func(from, to reflect.Type, v any) (any, error) {
+			if to == reflect.TypeFor[*int]() && !hreflect.IsInt(from.Kind()) && !hreflect.IsUint(from.Kind()) {
+				// JSON numbers may be float64.
+				if f, ok := v.(float64); !ok || f != float64(int(f)) {
+					return nil, errors.New("expected an integer")
+				}
+			}
+			return v, nil
+		},
+	})
+	if err != nil {
+		return dcfg, err
+	}
+	if err := decoder.Decode(cfg.GetStringMap(DeploymentConfigKey)); err != nil {
 		return dcfg, err
 	}
 
@@ -157,10 +181,19 @@ func DecodeConfig(cfg config.Provider) (DeployConfig, error) {
 			return dcfg, err
 		}
 	}
-	var err error
 	for _, m := range dcfg.Matchers {
 		if *m == (Matcher{}) {
 			return dcfg, errors.New("empty deployment matcher")
+		}
+		if m.Brotli != nil {
+			switch {
+			case *m.Brotli < 0 || *m.Brotli > 11:
+				return dcfg, errors.New("deployment.matchers.brotli must be between 0 and 11")
+			case m.Gzip:
+				return dcfg, errors.New("deployment.matchers.brotli cannot be combined with gzip")
+			case m.ContentEncoding != "" && !strings.EqualFold(m.ContentEncoding, "br"):
+				return dcfg, errors.New("deployment.matchers.brotli requires contentEncoding to be br or omitted")
+			}
 		}
 		m.Re, err = regexp.Compile(m.Pattern)
 		if err != nil {

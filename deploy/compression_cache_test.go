@@ -97,3 +97,42 @@ func TestCompressionCache(t *testing.T) {
 	run(0, 1, 1)
 	run(1, 0, 0)
 }
+
+func TestCompressionCacheCodecAndQuality(t *testing.T) {
+	c := qt.New(t)
+	ctx := t.Context()
+	d := newDeployer()
+	dir := t.TempDir()
+	d.store = filecache.NewCache(hugofs.NewBasePathFs(afero.NewOsFs(), dir), filecache.FileCacheConfig{Dir: dir, MaxAge: -1})
+	d.localFs = newMemPublishFs(t)
+	d.bucket = memblob.OpenBucket(nil)
+	defer d.bucket.Close()
+	quality := 5
+	m := &deployconfig.Matcher{Brotli: &quality, Re: regexp.MustCompile(".*")}
+	d.cfg.Matchers = []*deployconfig.Matcher{m}
+	content := bytes.Repeat([]byte("A long enough page to test the encoder. "), 3200)
+	c.Assert(afero.WriteFile(d.localFs, "page.html", content, 0o644), qt.IsNil)
+	run := func(hits int) {
+		t.Helper()
+		c.Assert(d.Deploy(ctx), qt.IsNil)
+		c.Assert(d.summary.CompressionHits, qt.Equals, hits)
+	}
+	run(0)
+	run(1)
+	for _, q := range []int{0, 11, 5} {
+		quality = q
+		run(0)
+		run(1)
+	}
+	m.Brotli, m.Gzip = nil, true
+	run(0)
+	run(1)
+	attrs, err := d.bucket.Attributes(ctx, "page.html")
+	c.Assert(err, qt.IsNil)
+	c.Assert(attrs.ContentEncoding, qt.Equals, "gzip")
+	m.Gzip = false
+	run(0)
+	got, err := d.bucket.ReadAll(ctx, "page.html")
+	c.Assert(err, qt.IsNil)
+	c.Assert(got, qt.DeepEquals, content)
+}
