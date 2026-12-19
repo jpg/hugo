@@ -125,6 +125,27 @@ force = true
 	}
 }
 
+func TestBrotliMatcher(t *testing.T) {
+	c := qt.New(t)
+	for format, input := range map[string]string{
+		"toml": "[[deployment.matchers]]\nbrotli = 0\ncontentEncoding = 'br'",
+		"json": `{"deployment":{"matchers":[{"brotli":0}]}}`,
+		"yaml": "deployment:\n  matchers:\n    - brotli: 0",
+	} {
+		cfg, err := config.FromConfigString(input, format)
+		c.Assert(err, qt.IsNil)
+		dcfg, err := DecodeConfig(cfg)
+		c.Assert(err, qt.IsNil)
+		c.Assert(dcfg.Matchers[0].Brotli, qt.DeepEquals, new(0))
+	}
+	for _, input := range []string{"-1", "12", "false", "5.5", "'bad'", "5\ngzip = true", "0\ncontentEncoding = 'gzip'"} {
+		cfg, err := config.FromConfigString("[[deployment.matchers]]\nbrotli = "+input, "toml")
+		c.Assert(err, qt.IsNil)
+		_, err = DecodeConfig(cfg)
+		c.Assert(err, qt.ErrorMatches, "(?is).*brotli.*", qt.Commentf("brotli = %s", input))
+	}
+}
+
 func TestInvalidOrderingPattern(t *testing.T) {
 	c := qt.New(t)
 

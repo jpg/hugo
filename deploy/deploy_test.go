@@ -29,7 +29,10 @@ import (
 	"sort"
 	"testing"
 
+	"github.com/andybalholm/brotli"
+	qt "github.com/frankban/quicktest"
 	"github.com/gohugoio/hugo/common/loggers"
+	"github.com/gohugoio/hugo/config"
 	"github.com/gohugoio/hugo/deploy/deployconfig"
 	"github.com/gohugoio/hugo/hugofs"
 	"github.com/gohugoio/hugo/media"
@@ -444,7 +447,7 @@ func TestLocalFile(t *testing.T) {
 				}
 				mediaTypes = mt.Config
 			}
-			lf, err := newLocalFile(fs, tc.Path, filepath.ToSlash(tc.Path), tc.Matcher, mediaTypes)
+			lf, err := newLocalFile(fs, tc.Path, filepath.ToSlash(tc.Path), tc.Matcher, mediaTypes, new(brotliWriters))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -928,6 +931,73 @@ func TestIncludeExcludeRemoteDelete(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDeployBrotli(t *testing.T) {
+	c := qt.New(t)
+	ctx := t.Context()
+	cfg, err := config.FromConfigString(`
+[[deployment.matchers]]
+pattern = '\.html$'
+brotli = 5
+[[deployment.matchers]]
+pattern = '\.css$'
+brotli = 11
+[[deployment.matchers]]
+pattern = '\.js$'
+brotli = 0
+[[deployment.matchers]]
+pattern = '\.br$'
+contentEncoding = 'br'
+`, "toml")
+	c.Assert(err, qt.IsNil)
+	d := newDeployer()
+	d.cfg, err = deployconfig.DecodeConfig(cfg)
+	c.Assert(err, qt.IsNil)
+	d.localFs = newMemPublishFs(t)
+	d.bucket = memblob.OpenBucket(nil)
+	d.target = &deployconfig.Target{}
+	defer d.bucket.Close()
+	content := bytes.Repeat([]byte("<p>This is an example.</p>"), 4000)
+	files := []struct {
+		name    string
+		body    []byte
+		quality int
+	}{
+		{"index.html", content, 5},
+		{"empty.html", nil, 5},
+		{"main.css", content, 11},
+		{"main.js", content[:2000], 0},
+		{"custom.br", []byte("already compressed"), -1},
+	}
+	for _, file := range files {
+		c.Assert(afero.WriteFile(d.localFs, file.name, file.body, 0o644), qt.IsNil)
+	}
+	c.Assert(d.Deploy(ctx), qt.IsNil)
+	c.Assert(d.summary.NumUploads, qt.Equals, len(files))
+	for _, file := range files {
+		got, err := d.bucket.ReadAll(ctx, file.name)
+		c.Assert(err, qt.IsNil)
+		attrs, err := d.bucket.Attributes(ctx, file.name)
+		c.Assert(err, qt.IsNil)
+		c.Assert(attrs.ContentEncoding, qt.Equals, "br")
+		c.Assert(attrs.Metadata[metaMD5Hash], qt.Equals, fmt.Sprintf("%x", md5.Sum(got)))
+		if file.quality < 0 {
+			c.Assert(got, qt.DeepEquals, file.body)
+			continue
+		}
+		var want bytes.Buffer
+		w := brotli.NewWriterLevel(&want, file.quality)
+		_, err = w.Write(file.body)
+		c.Assert(err, qt.IsNil)
+		c.Assert(w.Close(), qt.IsNil)
+		c.Assert(got, qt.DeepEquals, want.Bytes())
+		raw, err := io.ReadAll(brotli.NewReader(bytes.NewReader(got)))
+		c.Assert(err, qt.IsNil)
+		c.Assert(bytes.Equal(raw, file.body), qt.IsTrue)
+	}
+	c.Assert(d.Deploy(ctx), qt.IsNil)
+	c.Assert(d.summary.NumUploads, qt.Equals, 0)
 }
 
 // TestCompression verifies that gzip compression works correctly.
