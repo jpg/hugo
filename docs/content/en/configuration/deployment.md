@@ -75,11 +75,14 @@ A target represents a deployment target such as "staging" or "production".
 A Matcher represents a configuration to be applied to files whose paths match
 the specified pattern.
 
+`brotli`
+: (`int`) Compress matching files with Brotli before upload and set `Content-Encoding` to `br`. Choose a quality from `0` (fastest) to `11` (highest compression). Omit this setting to disable Brotli. You cannot combine it with `gzip = true` or a different `contentEncoding`.
+
 `cacheControl`
 : (`string`) The caching attributes to use when serving the blob. See [details][cacheControl].
 
 `contentEncoding`
-: (`string`) The encoding used for the blob's content, if any. See [details][contentEncoding].
+: (`string`) The encoding used for the blob's content, if any. To upload files already compressed with Brotli, set `contentEncoding` to `br` and omit `brotli`. See [details][contentEncoding].
 
 `contentType`
 : (`string`) The media type of the blob being written. See [details][contentType].
@@ -92,6 +95,19 @@ the specified pattern.
 
 `pattern`
 : (`string`) A [regular expression](g) used to match paths. Paths are converted to use forward slashes (`/`) before matching.
+
+For example, use moderate compression for pages and higher compression for scripts and stylesheets.
+
+{{< code-toggle file=hugo >}}
+[[deployment.matchers]]
+  pattern = '\.html$'
+  brotli = 5
+[[deployment.matchers]]
+  pattern = '\.(css|js)$'
+  brotli = 11
+{{< /code-toggle >}}
+
+Hugo uploads one version of each file under its original name. Ensure your hosting service can handle clients that do not accept the selected encoding.
 
 ## Destination URLs
 
