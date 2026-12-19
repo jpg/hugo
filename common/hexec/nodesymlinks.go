@@ -49,6 +49,24 @@ func (e *Exec) checkNodeSymlinks(kind string, roots []string) error {
 
 var errReadPathNotExist = errors.New("read path does not exist")
 
+// OpenReadRoot returns an allowed root and the path to filename within it.
+// Opening relative to the configured root also confines links encountered
+// during directory walks. The caller must close the root.
+func (e *Exec) OpenReadRoot(filename string) (*os.Root, string, error) {
+	for _, dir := range e.nodeReadRoots("") {
+		if dir == "*" {
+			dir = filepath.VolumeName(filename) + string(filepath.Separator)
+		}
+		rel, err := filepath.Rel(dir, filename)
+		if err != nil || !filepath.IsLocal(rel) {
+			continue
+		}
+		root, err := os.OpenRoot(dir)
+		return root, rel, err
+	}
+	return nil, "", fmt.Errorf("%q is outside the directories in security.node.permissions.allowRead", filename)
+}
+
 // CheckReadPath fails if filename resolves outside the allowRead roots.
 // Used by in-process tools (e.g. ESBuild) that read files on their own,
 // so they get the same boundary as the Node.js tools.
