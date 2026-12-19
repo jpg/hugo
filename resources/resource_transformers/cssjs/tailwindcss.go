@@ -16,6 +16,7 @@ package cssjs
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"regexp"
 	"strings"
@@ -63,6 +64,7 @@ func (t *tailwindcssTransformation) Key() internal.ResourceTransformationKey {
 }
 
 type TailwindCSSOptions struct {
+	Engine        string
 	Minify        bool // Optimize and minify the output
 	Optimize      bool //  Optimize the output without minifying
 	InlineImports `mapstructure:",squash"`
@@ -85,6 +87,14 @@ func (t *tailwindcssTransformation) Transform(ctx *resources.ResourceTransformat
 	options, err := decodeTailwindCSSOptions(t.optionsm)
 	if err != nil {
 		return err
+	}
+
+	switch options.Engine {
+	case "", "cli":
+	case "rocketwind":
+		return t.rocketwind(ctx, options)
+	default:
+		return fmt.Errorf("unknown Tailwind CSS engine %q", options.Engine)
 	}
 
 	infol := t.rs.Logger.InfoCommand(binaryName)

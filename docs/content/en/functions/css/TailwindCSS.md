@@ -1,6 +1,6 @@
 ---
 title: css.TailwindCSS
-description: Returns a resource created by processing the given resource with the Tailwind CSS CLI.
+description: Returns a resource created by processing a stylesheet with the Tailwind CSS CLI or Rocketwind.
 categories: []
 keywords: []
 params:
@@ -10,7 +10,7 @@ params:
     signatures: ['css.TailwindCSS [OPTIONS] RESOURCE']
 ---
 
-Use the `css.TailwindCSS` function to process your Tailwind CSS files. This function uses the Tailwind CSS CLI to:
+Use the `css.TailwindCSS` function to process your Tailwind CSS files. By default, this function uses the Tailwind CSS CLI to:
 
 1. Scan your templates for Tailwind CSS utility class usage.
 1. Compile those utility classes into standard CSS.
@@ -19,7 +19,7 @@ Use the `css.TailwindCSS` function to process your Tailwind CSS files. This func
 > [!NOTE]
 > Use this function with Tailwind CSS v4.0 and later, which require a relatively [modern browser][] to render correctly.
 
-## Setup
+## CLI setup
 
 Step 1
 : Install Tailwind CSS v4.0 or later:
@@ -34,7 +34,7 @@ Step 1
   -->
 
   > [!NOTE]
-  > As of v0.161.0, Hugo no longer supports the Tailwind [standalone binary][]. You must now install the Tailwind CSS CLI via `npm` as shown above.
+  > As of v0.161.0, Hugo no longer supports the Tailwind [standalone binary][]. Install the CLI as a Node.js package.
 
 Step 2
 : Add this to your project configuration:
@@ -101,9 +101,47 @@ Step 5
   </head>
   ```
 
+## Rocketwind setup
+
+To compile CSS in Go without installing Node.js or npm for this step, build Hugo from source with the `withrocketwind` tag. From the root of the Hugo repository, run:
+
+```sh
+go build -tags withrocketwind -o hugo .
+```
+
+Select [Rocketwind](https://github.com/andreyvit/rocketwind) in the template:
+
+```go-html-template
+{{ $opts := dict "engine" "rocketwind" }}
+{{ with resources.Get "css/main.css" | css.TailwindCSS $opts | minify | fingerprint }}
+  <link rel="stylesheet" href="{{ .RelPermalink }}" integrity="{{ .Data.Integrity }}">
+{{ end }}
+```
+
+For example, to scan just your templates, use:
+
+```css {file="assets/css/main.css"}
+@import "tailwindcss" source(none);
+@source "layouts";
+```
+
+Rocketwind v0.1.0 targets Tailwind CSS v4.3.4. Its built-in plugins include typography and forms. It cannot run JavaScript configuration or plugins. An unsupported plugin or a missing build tag fails the build without starting the CLI. The optimizers differ, so check the generated CSS and expect fingerprints to change when switching engines.
+
 ## File system access
 
+### CLI
+
 {{% include "/_common/functions/node-permissions/node-tools.md" %}}
+
+### Rocketwind
+
+This engine runs inside Hugo. It does not require an entry in `security.exec.allow`, a Node.js subprocess, or permission to run native Node.js add-ons, workers or child processes. If no other build step uses the CLI, remove its executable from your allowlist.
+
+Hugo resolves inline imports through the existing asset mounts and `importContext`. Rocketwind resolves remaining stylesheet imports inside the project. Its source scanner uses the same read roots as Hugo's other in-process asset tools, including [`security.node.permissions.allowRead`](/configuration/security/#nodepermissionsallowread). The default project root is sufficient for the example above. To scan a sibling directory, allow just that directory in addition to the project.
+
+Directory scans skip symbolic links and special files. Explicit sources must resolve within a permitted root. Use `source(none)` and explicit `@source` directives to limit discovery. Ignore files are not access controls. Hugo can only watch changes in mounted directories.
+
+Treat site configuration, mounts and the compiler as trusted inputs. Running in-process does not isolate memory or CPU use. Other tools in your build retain their own permissions.
 
 ## Options
 
@@ -112,6 +150,9 @@ The `css.TailwindCSS` function accepts an options map.
 `disableInlineImports`
 : {{< new-in 0.147.4 />}}
 : (`bool`) Whether to disable inlining of `@import` statements. Inlining is performed recursively, but currently once only per file. It is not possible to import the same file in different scopes (root, media query, etc.). Note that this import routine does not care about the CSS specification, so you can have `@import` statements anywhere in the file. Default is `false`.
+
+`engine`
+: (`string`) Use `cli` (default) or `rocketwind`. The latter requires a Hugo binary built with the `withrocketwind` tag.
 
 `importContext`
 : {{< new-in 0.165.0 />}}
