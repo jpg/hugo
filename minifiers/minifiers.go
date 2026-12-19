@@ -79,15 +79,16 @@ func New(mediaTypes media.Types, outputFormats output.Formats, cfg config.AllPro
 	m := minify.New()
 
 	// We use the Type definition of the media types defined in the site if found.
-	addMinifier(m, mediaTypes, "css", getMinifier(conf, "css"))
+	addMinifier(m, mediaTypes, "css", cacheFragments(getMinifier(conf, "css")))
 
-	addMinifier(m, mediaTypes, "js", getMinifier(conf, "js"))
-	m.AddRegexp(regexp.MustCompile("^(application|text)/(x-)?(java|ecma)script$"), getMinifier(conf, "js"))
+	js := cacheFragments(getMinifier(conf, "js"))
+	addMinifier(m, mediaTypes, "js", js)
+	m.AddRegexp(regexp.MustCompile("^(application|text)/(x-)?(java|ecma)script$"), js)
 
 	addMinifier(m, mediaTypes, "json", getMinifier(conf, "json"))
 	m.AddRegexp(regexp.MustCompile(`^(application|text)/(x-|(ld|manifest)\+)?json$`), getMinifier(conf, "json"))
 
-	addMinifier(m, mediaTypes, "svg", getMinifier(conf, "svg"))
+	addMinifier(m, mediaTypes, "svg", cacheFragments(getMinifier(conf, "svg")))
 
 	addMinifier(m, mediaTypes, "xml", getMinifier(conf, "xml"))
 
