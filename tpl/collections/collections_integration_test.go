@@ -802,3 +802,31 @@ params:
 		"Pages: p2|p3|p1|",
 	)
 }
+
+func TestWhereRebuildPreviouslyExcludedPage(t *testing.T) {
+	t.Parallel()
+	b := hugolib.Test(t, `
+-- hugo.toml --
+baseURL = "https://example.org/"
+-- content/items/_index.md --
+Items
+-- content/items/a.md --
++++
+active = false
++++
+-- layouts/home.html --
+{{ $items := site.GetPage "/items" }}
+Count={{ len (where $items.Pages "Params.active" true) }}
+-- layouts/section.html --
+Count={{ len (partialCached "active.html" .) }}
+-- layouts/_partials/active.html --
+{{ return (where .Pages "Params.active" true) }}
+`, hugolib.TestOptRunning())
+	for _, path := range []string{"public/index.html", "public/items/index.html"} {
+		b.AssertFileContent(path, "Count=0")
+	}
+	b.EditFileReplaceAll("content/items/a.md", "active = false", "active = true").Build()
+	for _, path := range []string{"public/index.html", "public/items/index.html"} {
+		b.AssertFileContent(path, "Count=1")
+	}
+}

@@ -24,7 +24,9 @@ import (
 	"github.com/gohugoio/hugo/common/hreflect"
 	"github.com/gohugoio/hugo/common/hstrings"
 	"github.com/gohugoio/hugo/compare"
+	"github.com/gohugoio/hugo/identity"
 	"github.com/gohugoio/hugo/resources/page"
+	"github.com/gohugoio/hugo/tpl"
 )
 
 // Where returns a filtered subset of collection c.
@@ -37,6 +39,17 @@ func (ns *Namespace) Where(ctx context.Context, c, key any, args ...any) (any, e
 	mv, op, err := parseWhereArgs(args...)
 	if err != nil {
 		return nil, err
+	}
+
+	if pages, ok := c.(page.Pages); ok && ns.deps.Conf.Watching() {
+		// Changes to rejected pages can change membership, even for an empty result.
+		if deps := tpl.Context.GetDependencyManagerInCurrentScope(ctx); deps != nil {
+			for _, p := range pages {
+				if id, ok := p.(identity.IdentityProvider); ok {
+					deps.AddIdentity(id.GetIdentity())
+				}
+			}
+		}
 	}
 
 	ctxv := reflect.ValueOf(ctx)
