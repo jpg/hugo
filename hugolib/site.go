@@ -403,6 +403,7 @@ func NewHugoSites(cfg deps.DepsCfg) (*HugoSites, error) {
 		// Set up the main publishing chain.
 		pub, err := publisher.NewDestinationPublisher(
 			firstSiteDeps.ResourceSpec,
+			firstSiteDeps.MemCache,
 			s.conf.OutputFormats.Config,
 			s.conf.MediaTypes.Config,
 		)

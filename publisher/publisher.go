@@ -20,11 +20,13 @@ import (
 	"net/url"
 	"sync/atomic"
 
+	"github.com/bep/myminify"
+	"github.com/gohugoio/hugo/cache/dynacache"
 	"github.com/gohugoio/hugo/resources"
 
 	"github.com/gohugoio/hugo/media"
 
-	"github.com/gohugoio/hugo/minifiers"
+	// "github.com/gohugoio/hugo/minifiers"
 
 	bp "github.com/gohugoio/hugo/bufferpool"
 	"github.com/gohugoio/hugo/helpers"
@@ -71,13 +73,15 @@ type Descriptor struct {
 // DestinationPublisher is the default and currently only publisher in Hugo. This
 // publisher prepares and publishes an item to the defined destination, e.g. /public.
 type DestinationPublisher struct {
-	fs                    afero.Fs
-	min                   minifiers.Client
+	fs afero.Fs
+	// min                   minifiers.Client
+	mymin                 *myminify.M
+	minifyOutput          bool
 	htmlElementsCollector *htmlElementsCollector
 }
 
 // NewDestinationPublisher creates a new DestinationPublisher.
-func NewDestinationPublisher(rs *resources.Spec, outputFormats output.Formats, mediaTypes media.Types) (pub DestinationPublisher, err error) {
+func NewDestinationPublisher(rs *resources.Spec, memCache *dynacache.Cache, outputFormats output.Formats, mediaTypes media.Types) (pub DestinationPublisher, err error) {
 	fs := rs.BaseFs.PublishFs
 	cfg := rs.Cfg
 	var classCollector *htmlElementsCollector
@@ -85,7 +89,8 @@ func NewDestinationPublisher(rs *resources.Spec, outputFormats output.Formats, m
 		classCollector = newHTMLElementsCollector(rs.BuildConfig().BuildStats)
 	}
 	pub = DestinationPublisher{fs: fs, htmlElementsCollector: classCollector}
-	pub.min, err = minifiers.New(mediaTypes, outputFormats, cfg)
+	// pub.min, err = minifiers.New(mediaTypes, outputFormats, cfg)
+	pub.mymin, pub.minifyOutput, err = newMyMinifier(cfg, memCache)
 	return
 }
 
@@ -179,11 +184,31 @@ func (p DestinationPublisher) createTransformerChain(f Descriptor) transform.Cha
 
 	}
 
-	if p.min.MinifyOutput {
-		minifyTransformer := p.min.Transformer(f.OutputFormat.MediaType)
-		if minifyTransformer != nil {
-			transformers = append(transformers, minifyTransformer)
+	/*
+		if p.min.MinifyOutput {
+			minifyTransformer := p.min.Transformer(f.OutputFormat.MediaType)
+			if minifyTransformer != nil {
+				transformers = append(transformers, minifyTransformer)
+			}
 		}
+	*/
+	if p.minifyOutput && p.mymin != nil {
+		mt := f.OutputFormat.MediaType.Type
+		if f.OutputFormat.IsHTML {
+			mt = "text/html"
+		}
+		transformers = append(transformers, func(ft transform.FromTo) error {
+			src := ft.From().Bytes()
+			b := bp.GetBuffer()
+			defer bp.PutBuffer(b)
+			b.Grow(len(src))
+			out, err := p.mymin.Append(mt, b.AvailableBuffer(), src)
+			if err != nil {
+				return err
+			}
+			_, err = ft.To().Write(out)
+			return err
+		})
 	}
 
 	return transformers
