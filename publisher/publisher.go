@@ -198,16 +198,7 @@ func (p DestinationPublisher) createTransformerChain(f Descriptor) transform.Cha
 			mt = "text/html"
 		}
 		transformers = append(transformers, func(ft transform.FromTo) error {
-			src := ft.From().Bytes()
-			b := bp.GetBuffer()
-			defer bp.PutBuffer(b)
-			b.Grow(len(src))
-			out, err := p.mymin.Append(mt, b.AvailableBuffer(), src)
-			if err != nil {
-				return err
-			}
-			_, err = ft.To().Write(out)
-			return err
+			return p.mymin.Minify(mt, ft.To(), ft.From())
 		})
 	}
 
