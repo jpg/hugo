@@ -15,6 +15,7 @@ package publisher
 
 import (
 	"bytes"
+	"maps"
 	"strconv"
 
 	"github.com/bep/myminify"
@@ -22,6 +23,7 @@ import (
 	"github.com/gohugoio/hugo/cache/dynacache"
 	"github.com/gohugoio/hugo/config"
 	"github.com/gohugoio/hugo/minifiers"
+	"github.com/tdewolff/minify/v2"
 )
 
 var newlineBytes = []byte("\n")
@@ -54,13 +56,13 @@ func newMyMinifier(cfg config.AllProvider, memCache *dynacache.Cache) (*myminify
 
 	if !conf.DisableCSS {
 		formats["text/css"] = myminify.FormatConfig{
-			Minifier: newESBuildMinifier(api.LoaderCSS),
+			Minifier: newESBuildMinifier(api.LoaderCSS, false),
 			Cache:    cache,
 		}
 	}
 	if !conf.DisableJS {
 		formats["text/javascript"] = myminify.FormatConfig{
-			Minifier: newESBuildMinifier(api.LoaderJS),
+			Minifier: newESBuildMinifier(api.LoaderJS, false),
 			Cache:    cache,
 		}
 	}
@@ -82,6 +84,51 @@ func newMyMinifier(cfg config.AllProvider, memCache *dynacache.Cache) (*myminify
 		formats["text/xml"] = myminify.FormatConfig{Minifier: noopMinifier}
 	}
 
+	// Restrict the experiment to HTML. Standalone SVGs must keep their xmlns.
+	if !conf.DisableHTML {
+		inline := maps.Clone(formats)
+		if !conf.DisableJS {
+			inline["text/javascript"] = myminify.FormatConfig{
+				Minifier: newESBuildMinifier(api.LoaderJS, true),
+				Cache:    cache,
+			}
+		}
+		if !conf.DisableSVG {
+			m := minify.New()
+			if !conf.DisableCSS {
+				m.Add("text/css", &conf.Tdewolff.CSS)
+			}
+			params := map[string]string{"inline": "1"}
+			conservative := formats["image/svg+xml"].Minifier
+			inline["image/svg+xml"] = myminify.FormatConfig{
+				Minifier: myminify.MinifierFunc(func(dst, src []byte) ([]byte, error) {
+					// Preserve whitespace in SVG text and leave embedded markup alone.
+					for _, tag := range []string{"<text", "<tspan", "<foreignObject", "<style", "<script", "xml:space"} {
+						if bytes.Contains(src, []byte(tag)) {
+							return conservative.Append(dst, src)
+						}
+					}
+					var b bytes.Buffer
+					b.Grow(len(src))
+					if err := conf.Tdewolff.SVG.Minify(m, &b, bytes.NewReader(src), params); err != nil {
+						return conservative.Append(dst, src)
+					}
+					return append(dst, b.Bytes()...), nil
+				}),
+				Cache: cache,
+			}
+		}
+		html, err := myminify.New(myminify.Options{Formats: inline})
+		if err != nil {
+			return nil, false, err
+		}
+		formats["text/html"] = myminify.FormatConfig{
+			Minifier: myminify.MinifierFunc(func(dst, src []byte) ([]byte, error) {
+				return html.Append("text/html", dst, src)
+			}),
+		}
+	}
+
 	m, err := myminify.New(myminify.Options{
 		Formats: formats,
 	})
@@ -91,12 +138,13 @@ func newMyMinifier(cfg config.AllProvider, memCache *dynacache.Cache) (*myminify
 	return m, true, nil
 }
 
-func newESBuildMinifier(loader api.Loader) myminify.Minifier {
+func newESBuildMinifier(loader api.Loader, identifiers bool) myminify.Minifier {
 	return myminify.MinifierFunc(func(dst, src []byte) ([]byte, error) {
 		res := api.Transform(string(src), api.TransformOptions{
-			Loader:           loader,
-			MinifyWhitespace: true,
-			MinifySyntax:     true,
+			Loader:            loader,
+			MinifyWhitespace:  true,
+			MinifySyntax:      true,
+			MinifyIdentifiers: identifiers,
 		})
 		if len(res.Errors) > 0 {
 			// When in doubt, leave it as-is.
