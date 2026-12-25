@@ -27,6 +27,7 @@ import (
 	"github.com/gohugoio/hugo/common/constants"
 	"github.com/gohugoio/hugo/common/hashing"
 	"github.com/gohugoio/hugo/identity"
+	"github.com/gohugoio/hugo/resources/page/pagereads"
 	texttemplate "github.com/gohugoio/hugo/tpl/internal/go_templates/texttemplate"
 
 	"github.com/gohugoio/hugo/tpl"
@@ -44,6 +45,7 @@ type includeResult struct {
 	name     string
 	result   any
 	mangager identity.Manager
+	reads    *pagereads.Recorder
 	err      error
 }
 
@@ -199,6 +201,7 @@ func (ns *Namespace) IncludeCached(ctx context.Context, name string, context any
 	}
 
 	depsManagerIn := tpl.Context.GetDependencyManagerInCurrentScope(ctx)
+	readsIn := pagereads.Context.Get(ctx)
 	ti, err := ns.lookup(name)
 	if err != nil {
 		return nil, err
@@ -222,12 +225,18 @@ func (ns *Namespace) IncludeCached(ctx context.Context, name string, context any
 			depsManagerShared = identity.NewManager()
 			ctx = tpl.Context.DependencyManagerScopedProvider.Set(ctx, depsManagerShared.(identity.DependencyManagerScopedProvider))
 		}
+		var reads *pagereads.Recorder
+		if readsIn != nil {
+			reads = readsIn.New()
+			ctx = pagereads.Context.Set(ctx, reads)
+		}
 		// Mark the ctx so templates.Defer can reject being called from a cached body.
 		ctx = tpl.Context.IsInPartialCached.Set(ctx, true)
 		r := ns.doInclude(ctx, keyString, ti, context)
 		if ns.deps.Conf.Watching() {
 			r.mangager = depsManagerShared
 		}
+		r.reads = reads
 		return r, r.err
 	})
 	if err != nil {
@@ -242,6 +251,10 @@ func (ns *Namespace) IncludeCached(ctx context.Context, name string, context any
 			ns.deps.Metrics.MeasureSince(r.name, start)
 		}
 		ns.deps.Metrics.TrackValue(r.name, r.result, found)
+	}
+
+	if r.reads != nil && readsIn != nil {
+		readsIn.Merge(r.reads)
 	}
 
 	if r.mangager != nil && depsManagerIn != nil {

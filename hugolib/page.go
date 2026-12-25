@@ -116,6 +116,8 @@ type pageState struct {
 
 	resource.Staler
 	dependencyManager identity.Manager
+
+	reads *pageReads // Set if build.stateFile is.
 }
 
 // This is not accurate and only used for progress reporting.

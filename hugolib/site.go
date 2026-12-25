@@ -79,6 +79,7 @@ import (
 	"github.com/gohugoio/hugo/resources/kinds"
 	"github.com/gohugoio/hugo/resources/page"
 	"github.com/gohugoio/hugo/resources/page/pagemeta"
+	"github.com/gohugoio/hugo/resources/page/pagereads"
 	"github.com/gohugoio/hugo/resources/page/siteidentities"
 	"github.com/gohugoio/hugo/resources/resource"
 
@@ -1652,6 +1653,12 @@ func (s *Site) renderAndWritePage(statCounter *uint64, targetPath string, p *pag
 	ctx := s.TemplateStore.PrepareTopLevelRenderCtx(context.Background(), p)
 	ctx = tpl.Context.DependencyManagerScopedProvider.Set(ctx, p)
 
+	var digest *uint64
+	if p.reads != nil {
+		ctx = pagereads.Context.Set(ctx, p.reads.output)
+		digest = p.reads.addTarget(targetPath)
+	}
+
 	if err := s.renderForTemplate(ctx, p.Kind(), of.Name, d, renderBuffer, templ); err != nil {
 		return err
 	}
@@ -1668,6 +1675,7 @@ func (s *Site) renderAndWritePage(statCounter *uint64, targetPath string, p *pag
 		TargetPath:   targetPath,
 		StatCounter:  statCounter,
 		OutputFormat: p.outputFormat(),
+		Digest:       digest,
 	}
 
 	if isRSS {

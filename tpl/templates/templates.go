@@ -25,6 +25,7 @@ import (
 
 	"github.com/gohugoio/hugo/common/hashing"
 	"github.com/gohugoio/hugo/deps"
+	"github.com/gohugoio/hugo/resources/page/pagereads"
 	"github.com/gohugoio/hugo/tpl"
 	"github.com/gohugoio/hugo/tpl/partials"
 	"github.com/mitchellh/mapstructure"
@@ -149,8 +150,13 @@ func (ns *Namespace) DoDefer(ctx context.Context, id string, optsv any) string {
 
 	id = fmt.Sprintf("%s_%s%s", id, key, tpl.HugoDeferredTemplateSuffix)
 
-	_, _ = ns.deps.BuildState.DeferredExecutions.Executions.GetOrCreate(id,
+	reads := pagereads.Context.Get(ctx)
+
+	deferred, _ := ns.deps.BuildState.DeferredExecutions.Executions.GetOrCreate(id,
 		func() (*tpl.DeferredExecution, error) {
+			if reads != nil {
+				ctx = pagereads.Context.Set(ctx, reads.New())
+			}
 			return &tpl.DeferredExecution{
 				TemplatePath: templateName,
 				Ctx:          ctx,
@@ -158,6 +164,10 @@ func (ns *Namespace) DoDefer(ctx context.Context, id string, optsv any) string {
 				Executed:     false,
 			}, nil
 		})
+
+	if reads != nil {
+		reads.Merge(pagereads.Context.Get(deferred.Ctx))
+	}
 
 	return id
 }

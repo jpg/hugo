@@ -78,8 +78,9 @@ func (h *HugoSites) Build(config BuildCfg, events ...fsnotify.Event) (err error)
 		defer d(func() {})
 	}
 
+	buildStart := time.Now()
 	infol := h.Log.InfoCommand("build")
-	defer loggers.TimeTrackf(infol, time.Now(), nil, "")
+	defer loggers.TimeTrackf(infol, buildStart, nil, "")
 	defer func() {
 		h.reportBuildEnd(err)
 		h.BuildState.BuildCounter.Add(1)
@@ -197,6 +198,14 @@ func (h *HugoSites) Build(config BuildCfg, events ...fsnotify.Event) (err error)
 		s.state = siteStateReady
 	}
 
+	var state *buildState
+	if prepareErr == nil && len(events) == 0 {
+		var err error
+		if state, err = h.newBuildState(buildStart); err != nil {
+			h.SendError(fmt.Errorf("build state: %w", err))
+		}
+	}
+
 	if prepareErr == nil {
 		if err := h.render(infol, conf); err != nil {
 			h.SendError(fmt.Errorf("render: %w", err))
@@ -249,6 +258,12 @@ func (h *HugoSites) Build(config BuildCfg, events ...fsnotify.Event) (err error)
 	errorCount := h.Log.LoggCount(logg.LevelError) + loggers.Log().LoggCount(logg.LevelError)
 	if errorCount > 0 {
 		return fmt.Errorf("logged %d error(s)", errorCount)
+	}
+
+	if state != nil {
+		if err := state.finish(); err != nil {
+			return fmt.Errorf("build state: %w", err)
+		}
 	}
 
 	return nil

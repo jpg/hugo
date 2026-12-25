@@ -22,6 +22,9 @@ This is the default configuration:
 `noJSConfigInAssets`
 : (`bool`) Whether to disable writing a `jsconfig.json` in your `assets` directory with mapping of imports from running [`js.Build`][]. This file is intended to help with intellisense/navigation inside code editors such as [VS Code][]. Note that if you do not use `js.Build`, no file will be written.
 
+`stateFile`
+: (`string`) A file, relative to the project's working directory, to store what every page read when it was rendered. The next build uses it to predict which pages will change, and writes a comparison with those that did to the same path with `.report.json` appended. Every page is still rendered. Default is `""`, which disables it.
+
 `useResourceCacheWhen`
 : (`string`) When to use the resource file cache, one of `never`, `fallback`, or `always`. Applicable when transpiling Sass to CSS. Default is `fallback`.
 

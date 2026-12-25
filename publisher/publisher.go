@@ -20,6 +20,7 @@ import (
 	"net/url"
 	"sync/atomic"
 
+	"github.com/cespare/xxhash/v2"
 	"github.com/gohugoio/hugo/resources"
 
 	"github.com/gohugoio/hugo/media"
@@ -62,6 +63,9 @@ type Descriptor struct {
 
 	// If set, will replace all relative URLs with this one.
 	AbsURLPath string
+
+	// If set, will receive the hash of the published content.
+	Digest *uint64
 
 	// Enable to minify the output using the OutputFormat defined above to
 	// pick the correct minifier configuration.
@@ -124,7 +128,16 @@ func (p DestinationPublisher) Publish(d Descriptor) error {
 		w = io.MultiWriter(w, newHTMLElementsCollectorWriter(p.htmlElementsCollector))
 	}
 
+	var hasher *xxhash.Digest
+	if d.Digest != nil {
+		hasher = xxhash.New()
+		w = io.MultiWriter(w, hasher)
+	}
+
 	_, err = io.Copy(w, src)
+	if hasher != nil {
+		*d.Digest = hasher.Sum64()
+	}
 	if err == nil && d.StatCounter != nil {
 		atomic.AddUint64(d.StatCounter, uint64(1))
 	}

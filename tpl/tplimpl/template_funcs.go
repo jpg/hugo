@@ -27,6 +27,7 @@ import (
 	"github.com/gohugoio/hugo/common/loggers"
 	"github.com/gohugoio/hugo/identity"
 	"github.com/gohugoio/hugo/resources/page"
+	"github.com/gohugoio/hugo/resources/page/pagereads"
 	"github.com/gohugoio/hugo/tpl"
 
 	texttemplate "github.com/gohugoio/hugo/tpl/internal/go_templates/texttemplate"
@@ -86,6 +87,10 @@ func (t *templateExecHelper) GetMapValue(ctx context.Context, tmpl texttemplate.
 		return reflect.ValueOf(v), true
 	}
 
+	if r := pagereads.Context.Get(ctx); r != nil {
+		r.OnMapLookup(receiver, key)
+	}
+
 	v := receiver.MapIndex(key)
 
 	return v, v.IsValid()
@@ -107,6 +112,10 @@ func (t *templateExecHelper) GetMethod(ctx context.Context, tmpl texttemplate.Pr
 	fn := hreflect.GetMethodByName(receiver, name)
 	if !fn.IsValid() {
 		return zero, zero
+	}
+
+	if r := pagereads.Context.Get(ctx); r != nil {
+		fn = r.OnMethod(receiver, name, fn)
 	}
 
 	if fn.Type().NumIn() > 0 {
@@ -150,6 +159,10 @@ func (t *templateExecHelper) RedirectField(ctx context.Context, tmpl texttemplat
 }
 
 func (t *templateExecHelper) OnCalled(ctx context.Context, tmpl texttemplate.Preparer, name string, args []reflect.Value, result reflect.Value) {
+	if r := pagereads.Context.Get(ctx); r != nil {
+		r.OnCalled(name, args)
+	}
+
 	if !t.watching {
 		return
 	}

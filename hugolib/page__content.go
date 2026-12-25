@@ -43,6 +43,7 @@ import (
 	"github.com/gohugoio/hugo/parser/pageparser"
 	"github.com/gohugoio/hugo/resources"
 	"github.com/gohugoio/hugo/resources/page"
+	"github.com/gohugoio/hugo/resources/page/pagereads"
 	"github.com/gohugoio/hugo/resources/resource"
 	"github.com/gohugoio/hugo/tpl"
 	"github.com/mitchellh/mapstructure"
@@ -839,6 +840,13 @@ func (c *cachedContentScope) prepareContext(ctx context.Context) context.Context
 	// A regular page's shortcode etc. may be rendered by e.g. the home page,
 	// so we need to track any changes to this content's page.
 	ctx = tpl.Context.DependencyManagerScopedProvider.Set(ctx, c.pco.po.p)
+
+	if reads := c.pco.po.p.reads; reads != nil {
+		if r := pagereads.Context.Get(ctx); r != nil {
+			r.Merge(reads.content)
+		}
+		ctx = pagereads.Context.Set(ctx, reads.content)
+	}
 
 	// The markup scope is recursive, so if already set to a non zero value, preserve that value.
 	if s := hugo.GetMarkupScope(ctx); s != "" || s == c.scope {

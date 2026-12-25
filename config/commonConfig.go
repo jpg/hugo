@@ -119,6 +119,11 @@ type BuildConfig struct {
 	// Can used to control how the resource cache gets evicted on rebuilds.
 	CacheBusters []CacheBuster
 
+	// A file, relative to the working directory, to store what every page read when it was rendered.
+	// The next build uses it to report which pages need to be rendered again.
+	// Default is empty, which disables it.
+	StateFile string
+
 	// Removes files from the publish directory that are not found in the static source.
 	CleanDestinationDir CleanDestinationDir
 }
